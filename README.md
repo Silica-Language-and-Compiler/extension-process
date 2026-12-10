@@ -1,5 +1,11 @@
 # extension-process
 
+> [!IMPORTANT]
+> **Cryptography: what this extension uses, and where**
+>
+> - **[Cryptography](contract/cryptography.md)**: every algorithm, protocol, key and certificate.
+> - **[Cryptographic bill of materials (CBOM)](contract/cbom.cdx.json)**: the same facts in machine-readable form (CycloneDX 1.6).
+
 The state of the running program for Silica, as an extension a project adds with
 `silica install process`: environment variables, the umask, user and group ids, the current
 folder (read it or change it) and the process id.
@@ -27,9 +33,11 @@ the handler that receives it before decoding it with `process@decode` (SPEC.md Â
 |------|------------|
 | [`silica.bom`](silica.bom) | The bill of materials: name, version, compilers and targets, exported modules, and what goes into the release |
 | [`SPEC.md`](SPEC.md) | The specification. It ships in the release, so users and their AI agents can read how to use every export |
+| [`contract/`](contract) | What cryptography the extension uses: the CBOM (`cbom.cdx.json`) and its readable view (`cryptography.md`). Both ship in the release |
 | [`src/`](src) | The modules, the C wrapper and its sidecar under `dangerous_exposure_source/process/`, and the tests (`*_test.silica`, kept out of the release) |
 | [`examples/showenv`](examples/showenv) | Prints environment variables and the umask, using the extension through `ext/`, the way its users will |
 | [`tools/package.sh`](tools/package.sh) | Builds the release zip from `silica.bom` |
+| [`tools/check_cbom.py`](tools/check_cbom.py) | Checks that the CBOM is well formed and agrees with the source |
 | [`.github/workflows/release.yml`](.github/workflows/release.yml) | Tests each pull request on every platform, and releases each merge into `main` |
 
 ## Develop
@@ -37,6 +45,7 @@ the handler that receives it before decoding it with `process@decode` (SPEC.md Â
 ```bash
 silica test src                  # process_test (pure), dangerous_process_test (real worker)
 tools/package.sh                 # dist/process.zip, as the release builds it
+python3 -I tools/check_cbom.py   # the CBOM is well formed and agrees with the source
 
 cd examples/showenv              # try the zip the way a user would
 silica install ../../dist/process.zip

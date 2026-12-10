@@ -12,6 +12,8 @@
 #                          *_test.silica, *_test/ folders and .silica-build/
 #   SPEC.md                the specification ([package].spec)
 #   silica.bom             this file, with the release version stamped in
+#   contract/              the cryptography bill of materials (CBOM), cbom.cdx.json with the
+#                          release version stamped in, and cryptography.md, its readable view
 #   README.md, LICENSE     and anything else listed in [release].include
 #
 # Before zipping it checks that every module in [modules].exports exists and is described in
@@ -34,7 +36,7 @@ while [ $# -gt 0 ]; do
     --version) [ $# -ge 2 ] || die "--version needs a value"; version="$2"; shift 2 ;;
     --out) [ $# -ge 2 ] || die "--out needs a folder"; out="$2"; shift 2 ;;
     --query) [ $# -ge 3 ] || die "--query needs a section and a key"; query=("$2" "$3"); shift 3 ;;
-    -h|--help) sed -n '2,21p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
@@ -85,6 +87,9 @@ bom_version="$(bom_string package version)"
 case "$name" in ''|.|..|*[!A-Za-z0-9._-]*) die "[package].name must be letters, digits, . - _ (got \"$name\")" ;; esac
 [ -d "$root/$source_dir" ] || die "[modules].source folder $source_dir does not exist"
 [ -f "$root/$spec" ] || die "the specification $spec does not exist"
+for f in contract/cbom.cdx.json contract/cryptography.md; do
+  [ -f "$root/$f" ] || die "$f does not exist; every release needs a CBOM"
+done
 
 version="${version:-v${bom_version#v}}"
 case "${version#v}" in
@@ -116,6 +121,10 @@ mkdir -p "$stage"
 
 cp "$root/$spec" "$stage/SPEC.md"
 sed "s/^\([[:space:]]*version[[:space:]]*=[[:space:]]*\)\"[^\"]*\"/\1\"${version#v}\"/" "$bom" > "$stage/silica.bom"
+mkdir -p "$stage/contract"
+cp "$root/contract/cryptography.md" "$stage/contract/"
+sed "s/\"version\": \"unreleased\"/\"version\": \"${version#v}\"/" \
+  "$root/contract/cbom.cdx.json" > "$stage/contract/cbom.cdx.json"
 while IFS= read -r item; do
   [ -n "$item" ] || continue
   [ -e "$root/$item" ] || die "[release].include names $item, which does not exist"
