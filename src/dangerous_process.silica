@@ -1,0 +1,65 @@
+// dangerous_process: the FFI worker of extension-process. It asks the operating system about the
+// process through the C wrapper dangerous_exposure_source/process/silica_process.c.
+module dangerous_process;
+
+wrapper_meta "dangerous_exposure_source/process/silica_process_wrapper.meta";
+
+export worker/2;
+
+foreign c_wrapper "silica_process_op"
+fn op_raw(op: int64, arg_ptr: uint8, arg_len: uint64) -> { tag: int64, value: int64, error_code: int64 };
+
+foreign c_wrapper "silica_process_take"
+fn take_raw(id: int64) -> { tag: int64, text_ptr: uint8, text_len: uint64, error_code: int64 };
+
+fn op_code(op: atom) -> int64 {
+    case op of {
+        :env -> 1;
+        :umask -> 2;
+        :ids -> 3;
+        :cwd -> 4;
+        :chdir -> 5;
+        :pid -> 6;
+        _: atom -> 0
+    }
+}
+
+// The fields of a request, read without the worker's effects: the guarded sequence must be the
+// whole body of the worker, so it binds them through these selectors.
+fn req_op(msg: (:process_request, atom, actor_ref, int64, string)) -> atom {
+    case msg of {
+        (:process_request, op: atom, _r: actor_ref, _i: int64, _a: string) -> op
+    }
+}
+
+fn req_reply_to(msg: (:process_request, atom, actor_ref, int64, string)) -> actor_ref {
+    case msg of {
+        (:process_request, _o: atom, r: actor_ref, _i: int64, _a: string) -> r
+    }
+}
+
+fn req_id(msg: (:process_request, atom, actor_ref, int64, string)) -> int64 {
+    case msg of {
+        (:process_request, _o: atom, _r: actor_ref, i: int64, _a: string) -> i
+    }
+}
+
+fn req_arg(msg: (:process_request, atom, actor_ref, int64, string)) -> string {
+    case msg of {
+        (:process_request, _o: atom, _r: actor_ref, _i: int64, a: string) -> a
+    }
+}
+
+fn worker(msg: (:process_request, atom, actor_ref, int64, string), state: int64) -> (:no_reply, int64) {
+    sequence proc[external_danger, concurrency]
+        op: atom <- req_op(msg);
+        reply_to: actor_ref <- req_reply_to(msg);
+        id: int64 <- req_id(msg);
+        arg: string <- req_arg(msg);
+        _res: { tag: int64, value: int64, error_code: int64 } <- op_raw(op_code(op), arg);
+        reply: string <- take_raw(id);
+        _: boolean <- cast(reply_to, (:process_reply, reply) impl ActorMessage {})
+    produces
+        pure (:no_reply, state + 1)
+    end
+}

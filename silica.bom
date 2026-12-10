@@ -1,0 +1,37 @@
+# silica.bom: the bill of materials of a Silica extension.
+#
+# One file says what the extension is, which compilers and targets it supports, which modules it
+# ships and what it depends on. tools/package.sh and the release workflow read it.
+#
+# The format is a small subset of TOML, so that it can be read without a TOML library (the CLI
+# is bash):
+#   - [section] headers, then `key = value` lines, one per line
+#   - values are "strings", or ["arrays", "of", "strings"] written on one line
+#   - # starts a comment, on a line of its own or after a value
+#   - no nested tables, no multi-line values, no numbers or booleans (quote them)
+
+[package]
+name = "process"                   # the repository and release zip name: letters, digits, - _ .
+version = "0.1.0"                  # the lowest version the next release may take (see README)
+description = "Process state for Silica: environment variables, umask, user and group ids, the current folder and the process id, through a C wrapper."
+license = "Apache-2.0"
+repository = "Silica-Language-and-Compiler/extension-process"   # GitHub owner/name
+authors = ["process contributors"]
+spec = "SPEC.md"                   # the specification AI agents and people read first
+
+[silica]
+compiler = "999888"                # the oldest compiler release number this was tested with
+targets = ["macos-applesilicon", "linux-aarch64", "linux-x86_64"]
+effects = ["concurrency", "transport", "mem(normal)", "external_danger"]   # declared inside exported functions; external_danger only in dangerous_process@worker
+
+[modules]
+source = "src"                     # folder of .silica modules; *_test.silica files stay out of the zip
+exports = ["process", "dangerous_process"]   # the modules users may `use`; all others are internal
+
+[dependencies]
+# None.
+
+[release]
+# Files and folders copied into the release zip besides the modules. SPEC.md and silica.bom are
+# always included.
+include = ["README.md", "LICENSE", "NOTICE"]
