@@ -1,0 +1,7 @@
+# Build output of the silica CLI
+.silica-build/
+# Release zips made by tools/package.sh
+dist/
+# Extensions installed with `silica install` (the examples install this one here)
+ext/
+.DS_Store
