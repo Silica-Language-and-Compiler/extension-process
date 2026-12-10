@@ -13,7 +13,7 @@
 #
 # The release assets:
 #
-#   <name>.zip (+ .sha256)    the modules, SPEC.md, silica.bom, README.md and LICENSE, built by
+#   <name>.zip (+ .sha256)    the modules, SPEC.md, silica.bom, the CBOM, README.md and LICENSE, built by
 #                             tools/package.sh. `silica install <name>` unpacks it into a
 #                             project's ./ext/<name>/.
 #   SPEC.md                   the specification, attached on its own as well
@@ -59,6 +59,10 @@ jobs:
       - name: Check silica.bom and SPEC.md
         # Packaging checks that every exported module exists and is described in the specification.
         run: tools/package.sh --out "${RUNNER_TEMP}/dist"
+
+      - name: Check the CBOM
+        # The cryptography bill of materials is well formed and agrees with the source.
+        run: python3 -I tools/check_cbom.py
 
   test:
     name: Test (${{ matrix.platform }})
