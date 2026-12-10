@@ -1,0 +1,100 @@
+// showenv: prints the environment variables it is given, then the umask, in Silica.
+//
+//   silica install ../../dist/process.zip    # or: silica install process
+//   silica run . -- HOME TERM
+//
+// Exits 2 (the status of :ok) when it got its answers.
+module dangerous_showenv;
+
+use process;
+use dangerous_process;
+
+fn say(s: string) -> atom {
+    sequence proc[device_io]
+        o: atom <- println(s)
+    produces
+        pure o
+    end
+}
+
+fn say_number(n: int64) -> atom {
+    sequence proc[device_io]
+        _: atom <- print_int64(n);
+        o: atom <- println("")
+    produces
+        pure o
+    end
+}
+
+fn show(names: List[string, mem(normal)], body: string, index: int64) -> atom {
+    case names of {
+        []: List[string, mem(normal)] -> :ok;
+        [h: string, t: List[string, mem(normal)]] -> {
+            v: { found: boolean, value: string } <- process@var(body, index);
+            _: atom <- say(case v.found of { true -> concat(concat(h, "="), v.value); false -> concat(h, " is not set") });
+            show(t, body, index + 1)
+        }
+    }
+}
+
+fn finish(code: int64) -> boolean {
+    sequence proc[concurrency]
+        r: boolean <- cast_exit(code)
+    produces
+        pure r
+    end
+}
+
+fn on_reply(r: { id: int64, op: atom, ok: boolean, error_code: int64, error_name: string, error_text: string, value: int64, body: string }, names: List[string, mem(normal)]) -> boolean {
+    case r.op of {
+        :env -> {
+            _: atom <- show(names, r.body, 0);
+            true
+        };
+        :umask -> {
+            _: atom <- say("umask (in decimal):");
+            _: atom <- say_number(r.value);
+            finish(2)
+        };
+        _: atom -> finish(1)
+    }
+}
+
+fn asker(msg: (:process_reply, string), names: List[string, mem(normal)]) -> (:no_reply, List[string, mem(normal)]) {
+    case msg of {
+        (:process_reply, raw: string) -> {
+            sequence proc[transport]
+                rc: (:ok, string) | (:rejected, atom) <- recreate(raw, { max_bytes: 16777216 });
+                _: boolean <- case rc of {
+                    (:ok, text: string) -> on_reply(process@decode(text), names);
+                    (:rejected, _why: atom) -> finish(1)
+                }
+            produces
+                pure (:no_reply, names)
+            end
+        }
+    }
+}
+
+fn region_dump_limit() -> int64 {
+    0
+}
+
+fn reporter(_report: string, state: int64) -> (:no_reply, int64) {
+    (:no_reply, state)
+}
+
+fn main() -> int64 {
+    sequence proc[concurrency, device_io]
+        names: List[string, mem(normal)] <- program_args();
+        rep: actor_ref <- spawn(0, reporter, stack_policy(0, :release_on_return), state_policy(:keep_state_area));
+        _: atom <- register_failure_reporter(rep);
+        _w: dangerous_actor_ref <- spawn_dangerous_registered(0, dangerous_process@worker, :dangerous_process_worker, stack_policy(0, :release_on_return), state_policy(:keep_state_area));
+        me: actor_ref <- spawn(names, asker, stack_policy(0, :release_on_return), state_policy(:keep_state_area));
+        _: boolean <- process@request(:env, me, 1, process@names_arg(names));
+        _: boolean <- process@request(:umask, me, 2, "");
+        code: int64 <- wait_for_exit()
+    produces
+        pure code
+    end
+}

@@ -1,0 +1,104 @@
+// Tests for dangerous_process and process together: a real worker answers about this process.
+// Nothing depends on the folder the test is run from. `silica test src` runs it; it passes when
+// the program exits with status 2 (the status a test's :ok gives).
+module dangerous_process_test;
+
+use process;
+use dangerous_process;
+
+fn check(name: string, ok: boolean) -> boolean {
+    case ok of {
+        true -> true;
+        false -> {
+            sequence proc[device_io]
+                _: atom <- print("FAIL ");
+                _: atom <- println(name)
+            produces
+                pure false
+            end
+        }
+    }
+}
+
+fn verify(r: { id: int64, op: atom, ok: boolean, error_code: int64, error_name: string, error_text: string, value: int64, body: string }) -> boolean {
+    case r.id of {
+        1 -> check("env", r.ok and r.op == :env and r.value == 3 and process@var(r.body, 0).found and length_bytes(process@var(r.body, 0).value) > 0 and not process@var(r.body, 1).found and process@var(r.body, 2).found);
+        2 -> check("env of one", r.ok and r.value == 1 and process@var(r.body, 0).found);
+        3 -> check("env of no name", r.ok and not process@var(r.body, 0).found);
+        4 -> check("umask", r.ok and r.op == :umask and r.value >= 0 and r.value <= 511);
+        5 -> check("ids", r.ok and r.op == :ids and process@ids(r.body).euid == r.value and process@ids(r.body).uid >= 0 and process@ids(r.body).egid >= 0);
+        6 -> check("pid", r.ok and r.op == :pid and r.value > 0);
+        7 -> check("cwd", r.ok and r.op == :cwd and starts_with(process@text(r.body), "/"));
+        8 -> check("chdir", r.ok and r.op == :chdir);
+        9 -> check("cwd after chdir", r.ok and process@text(r.body) == "/usr");
+        10 -> check("chdir to nothing", not r.ok and r.error_name == "ENOENT" and r.error_code > 0 and length_bytes(r.error_text) > 0);
+        11 -> check("chdir to a file", not r.ok and r.error_name == "ENOTDIR");
+        12 -> check("cwd after failures", r.ok and process@text(r.body) == "/usr");
+        13 -> check("unknown op", not r.ok and r.op == :unknown and r.error_name == "OTHER");
+        _: int64 -> check("unexpected reply id", false)
+    }
+}
+
+fn finish(code: int64) -> boolean {
+    sequence proc[concurrency]
+        r: boolean <- cast_exit(code)
+    produces
+        pure r
+    end
+}
+
+fn client(msg: (:process_reply, string), state: { replies: int64, good: boolean }) -> (:no_reply, { replies: int64, good: boolean }) {
+    case msg of {
+        (:process_reply, raw: string) -> {
+            sequence proc[transport]
+                rc: (:ok, string) | (:rejected, atom) <- recreate(raw, { max_bytes: 16777216 });
+                ok_now: boolean <- case rc of {
+                    (:ok, text: string) -> verify(process@decode(text));
+                    (:rejected, _why: atom) -> check("recreate", false)
+                };
+                good: boolean <- state.good and ok_now;
+                replies: int64 <- state.replies + 1;
+                _: boolean <- case replies == 13 of {
+                    true -> finish(case good of { true -> 2; false -> 1 });
+                    false -> true
+                }
+            produces
+                pure (:no_reply, { replies: replies, good: good })
+            end
+        }
+    }
+}
+
+fn region_dump_limit() -> int64 {
+    0
+}
+
+fn reporter(_report: string, state: int64) -> (:no_reply, int64) {
+    (:no_reply, state)
+}
+
+fn main() -> int64 {
+    sequence proc[concurrency, device_io, mem(normal)]
+        rep: actor_ref <- spawn(0, reporter, stack_policy(0, :release_on_return), state_policy(:keep_state_area));
+        _: atom <- register_failure_reporter(rep);
+        _w: dangerous_actor_ref <- spawn_dangerous_registered(0, dangerous_process@worker, :dangerous_process_worker, stack_policy(0, :release_on_return), state_policy(:keep_state_area));
+        c: actor_ref <- spawn({ replies: 0, good: true }, client, stack_policy(0, :release_on_return), state_policy(:keep_state_area));
+        names: List[string, mem(normal)] <- ["PATH", "SILICA_NO_SUCH_VARIABLE", "PATH"];
+        _: boolean <- process@request(:env, c, 1, process@names_arg(names));
+        _: boolean <- process@request(:env, c, 2, "PATH");
+        _: boolean <- process@request(:env, c, 3, "");
+        _: boolean <- process@request(:umask, c, 4, "");
+        _: boolean <- process@request(:ids, c, 5, "");
+        _: boolean <- process@request(:pid, c, 6, "");
+        _: boolean <- process@request(:cwd, c, 7, "");
+        _: boolean <- process@request(:chdir, c, 8, "/usr");
+        _: boolean <- process@request(:cwd, c, 9, "");
+        _: boolean <- process@request(:chdir, c, 10, "no-such-folder");
+        _: boolean <- process@request(:chdir, c, 11, "/bin/sh/x");
+        _: boolean <- process@request(:cwd, c, 12, "");
+        _: boolean <- process@request(:frobnicate, c, 13, "");
+        code: int64 <- wait_for_exit()
+    produces
+        pure code
+    end
+}

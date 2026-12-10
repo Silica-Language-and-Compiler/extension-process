@@ -1,0 +1,71 @@
+// Tests for process: pure decoding, with no worker. `silica test src` runs it.
+module process_test;
+
+use process;
+
+fn check(name: string, ok: boolean) -> boolean {
+    case ok of {
+        true -> true;
+        false -> {
+            sequence proc[device_io]
+                _: atom <- print("FAIL ");
+                _: atom <- println(name)
+            produces
+                pure false
+            end
+        }
+    }
+}
+
+fn names3() -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        xs: List[string, mem(normal)] <- ["HOME", "PWD", "X"]
+    produces
+        pure xs
+    end
+}
+
+fn names1() -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        xs: List[string, mem(normal)] <- ["HOME"]
+    produces
+        pure xs
+    end
+}
+
+fn names0() -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        xs: List[string, mem(normal)] <- empty[string, mem(normal)]()
+    produces
+        pure xs
+    end
+}
+
+fn main() -> atom {
+    a1: boolean <- check("names_arg", process@names_arg(names3()) == "HOME=PWD=X" and process@names_arg(names1()) == "HOME" and process@names_arg(names0()) == "");
+
+    e: { id: int64, op: atom, ok: boolean, error_code: int64, error_name: string, error_text: string, value: int64, body: string } <- process@decode("1:71:11:01:31:00:0:1:14:/a:b1:10:1:00:");
+    d1: boolean <- check("decode", e.id == 7 and e.op == :env and e.ok and e.value == 3 and e.error_code == 0 and e.error_name == "" and e.error_text == "");
+    v0: { found: boolean, value: string } <- process@var(e.body, 0);
+    v1: { found: boolean, value: string } <- process@var(e.body, 1);
+    v2: { found: boolean, value: string } <- process@var(e.body, 2);
+    v3: { found: boolean, value: string } <- process@var(e.body, 3);
+    d2: boolean <- check("var set", v0.found and v0.value == "/a:b");
+    d3: boolean <- check("var set to nothing", v1.found and v1.value == "");
+    d4: boolean <- check("var not set", not v2.found and not v3.found and v3.value == "");
+
+    x: { id: int64, op: atom, ok: boolean, error_code: int64, error_name: string, error_text: string, value: int64, body: string } <- process@decode("1:11:51:11:01:26:ENOENT25:No such file or directory");
+    d5: boolean <- check("decode error", x.op == :chdir and not x.ok and x.error_code == 2 and x.error_name == "ENOENT" and x.error_text == "No such file or directory" and x.body == "");
+    m: { id: int64, op: atom, ok: boolean, error_code: int64, error_name: string, error_text: string, value: int64, body: string } <- process@decode("1:71:1");
+    d6: boolean <- check("malformed", m.id == 0 - 1 and not m.ok and m.error_code == 0 - 1 and m.op == :unknown and not process@decode("").ok);
+
+    d7: boolean <- check("text", process@text("4:/tmp") == "/tmp" and process@text("") == "");
+    i: { uid: int64, euid: int64, gid: int64, egid: int64 } <- process@ids("3:5011:02:201:1");
+    d8: boolean <- check("ids", i.uid == 501 and i.euid == 0 and i.gid == 20 and i.egid == 1);
+    d9: boolean <- check("ids of nothing", process@ids("").euid == 0 - 1 and process@ids("3:501").uid == 0 - 1);
+
+    case a1 and d1 and d2 and d3 and d4 and d5 and d6 and d7 and d8 and d9 of {
+        true -> :ok;
+        false -> :fail
+    }
+}

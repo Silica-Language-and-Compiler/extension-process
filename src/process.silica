@@ -1,0 +1,237 @@
+// process: the client side of extension-process. It is pure Silica: it sends requests to the FFI
+// worker (dangerous_process@worker) and decodes the worker's reply once the program has
+// re-created it (SPEC.md §3).
+//
+// A reply arrives as (:process_reply, raw) with raw external-danger-touched. The receiving
+// handler re-creates it, then decodes it here:
+//
+//     r: (:ok, string) | (:rejected, atom) <- recreate(raw, { max_bytes: 16777216 });
+//
+// THE REPLY is a run of fields, each <decimal length>:<bytes>: a header of seven (id, op, tag,
+// value, error_code, error_name, error_text), then the payload of the op (SPEC.md §3.4).
+
+export request/4;
+export names_arg/1;
+export decode/1;
+export var/2;
+export text/1;
+export ids/1;
+
+// ---- requests -------------------------------------------------------------------------------
+
+// Asks the worker, registered as :dangerous_process_worker (SPEC.md §3.1), to run op on arg; the
+// reply goes to reply_to as (:process_reply, raw) and carries id back. op is one of :env :umask
+// :ids :cwd :chdir :pid (an unknown op is answered with an error). true when the request was
+// queued.
+fn request(op: atom, reply_to: actor_ref, id: int64, arg: string) -> boolean {
+    sequence proc[concurrency]
+        r: boolean <- cast_dangerous_registered(:dangerous_process_worker, (:process_request, op, reply_to, id, arg) impl ActorMessage {})
+    produces
+        pure r
+    end
+}
+
+// The arg of an :env request for several variables: their names joined with '=', the one
+// character a name cannot hold. One name is its own arg.
+fn names_arg(names: List[string, mem(normal)]) -> string {
+    case names of {
+        []: List[string, mem(normal)] -> "";
+        [h: string, t: List[string, mem(normal)]] -> case no_more(t) of {
+            true -> h;
+            false -> concat(concat(h, "="), names_arg(t))
+        }
+    }
+}
+
+fn no_more(names: List[string, mem(normal)]) -> boolean {
+    case names of {
+        []: List[string, mem(normal)] -> true;
+        [_h: string, _t: List[string, mem(normal)]] -> false
+    }
+}
+
+// ---- bytes ----------------------------------------------------------------------------------
+
+fn at(s: string, i: int64) -> int64 {
+    sequence proc[transport]
+        b: int64 <- byte_at(s, i)
+    produces
+        pure b
+    end
+}
+
+fn slice(s: string, start: int64, stop: int64) -> string {
+    sequence proc[mem(normal), transport]
+        out: string <- byte_slice(s, start, stop)
+    produces
+        pure out
+    end
+}
+
+fn is_digit(b: int64) -> boolean {
+    b >= 48 and b <= 57
+}
+
+// The decimal length at s[pos..] up to its ':', and where the bytes start; (-1, -1) when malformed.
+fn length_at(s: string, pos: int64, n: int64, acc: int64, digits: int64) -> (int64, int64) {
+    case pos >= n of {
+        true -> (0 - 1, 0 - 1);
+        false -> {
+            b: int64 <- at(s, pos);
+            case b == 58 of {
+                true -> case digits == 0 of {
+                    true -> (0 - 1, 0 - 1);
+                    false -> (acc, pos + 1)
+                };
+                false -> case is_digit(b) and digits < 18 of {
+                    true -> length_at(s, pos + 1, n, acc * 10 + (b - 48), digits + 1);
+                    false -> (0 - 1, 0 - 1)
+                }
+            }
+        }
+    }
+}
+
+// The field at pos and the position after it; ("", -1) when the field is malformed or cut short.
+fn field(s: string, pos: int64) -> (string, int64) {
+    n: int64 <- length_bytes(s);
+    case pos < 0 of {
+        true -> ("", 0 - 1);
+        false -> {
+            lp: (int64, int64) <- length_at(s, pos, n, 0, 0);
+            (len: int64, start: int64) <- lp;
+            case len < 0 or start + len > n of {
+                true -> ("", 0 - 1);
+                false -> (slice(s, start, start + len), start + len)
+            }
+        }
+    }
+}
+
+fn digits_value(s: string, i: int64, n: int64, acc: int64) -> int64 {
+    case i >= n of {
+        true -> acc;
+        false -> {
+            b: int64 <- at(s, i);
+            case is_digit(b) of {
+                true -> digits_value(s, i + 1, n, acc * 10 + (b - 48));
+                false -> acc
+            }
+        }
+    }
+}
+
+// A decimal field as int64 (an optional leading '-'); 0 for an empty field.
+fn to_int(s: string) -> int64 {
+    n: int64 <- length_bytes(s);
+    case n == 0 of {
+        true -> 0;
+        false -> case at(s, 0) == 45 of {
+            true -> 0 - digits_value(s, 1, n, 0);
+            false -> digits_value(s, 0, n, 0)
+        }
+    }
+}
+
+// The integer field at pos and the position after it.
+fn int_field(s: string, pos: int64) -> (int64, int64) {
+    f: (string, int64) <- field(s, pos);
+    (t: string, next: int64) <- f;
+    (to_int(t), next)
+}
+
+// ---- the reply ------------------------------------------------------------------------------
+
+fn op_name(code: int64) -> atom {
+    case code of {
+        1 -> :env;
+        2 -> :umask;
+        3 -> :ids;
+        4 -> :cwd;
+        5 -> :chdir;
+        6 -> :pid;
+        _: int64 -> :unknown
+    }
+}
+
+fn bad_reply() -> { id: int64, op: atom, ok: boolean, error_code: int64, error_name: string, error_text: string, value: int64, body: string } {
+    { id: 0 - 1, op: :unknown, ok: false, error_code: 0 - 1, error_name: "OTHER", error_text: "malformed reply", value: 0, body: "" }
+}
+
+// The header of a re-created reply, and its payload as body. A reply that does not decode gives
+// id -1, ok false, error_code -1.
+fn decode(raw: string) -> { id: int64, op: atom, ok: boolean, error_code: int64, error_name: string, error_text: string, value: int64, body: string } {
+    f1: (int64, int64) <- int_field(raw, 0);
+    (id: int64, p1: int64) <- f1;
+    f2: (int64, int64) <- int_field(raw, p1);
+    (op: int64, p2: int64) <- f2;
+    f3: (int64, int64) <- int_field(raw, p2);
+    (tag: int64, p3: int64) <- f3;
+    f4: (int64, int64) <- int_field(raw, p3);
+    (value: int64, p4: int64) <- f4;
+    f5: (int64, int64) <- int_field(raw, p4);
+    (err: int64, p5: int64) <- f5;
+    f6: (string, int64) <- field(raw, p5);
+    (err_name: string, p6: int64) <- f6;
+    f7: (string, int64) <- field(raw, p6);
+    (err_text: string, p7: int64) <- f7;
+    case p7 < 0 of {
+        true -> bad_reply();
+        false -> {
+            id: id,
+            op: op_name(op),
+            ok: tag == 0,
+            error_code: err,
+            error_name: err_name,
+            error_text: err_text,
+            value: value,
+            body: slice(raw, p7, length_bytes(raw))
+        }
+    }
+}
+
+// ---- payloads -------------------------------------------------------------------------------
+
+fn var_at(body: string, pos: int64, index: int64) -> { found: boolean, value: string } {
+    f: (string, int64) <- field(body, pos);
+    (flag: string, p1: int64) <- f;
+    g: (string, int64) <- field(body, p1);
+    (value: string, p2: int64) <- g;
+    case p2 < 0 of {
+        true -> { found: false, value: "" };
+        false -> case index <= 0 of {
+            true -> { found: flag == "1", value: value };
+            false -> var_at(body, p2, index - 1)
+        }
+    }
+}
+
+// The variable at index (from 0, in the order asked) of an :env reply. found is false when it is
+// not set, or the reply has no such index; a variable set to "" is found.
+fn var(body: string, index: int64) -> { found: boolean, value: string } {
+    var_at(body, 0, index)
+}
+
+// The one text field of a :cwd reply; "" for an empty body.
+fn text(body: string) -> string {
+    f: (string, int64) <- field(body, 0);
+    (t: string, _next: int64) <- f;
+    t
+}
+
+// The ids of an :ids reply: the real and effective user, then the real and effective group. All
+// are -1 for a body that is not one, and never 0, which would mean root.
+fn ids(body: string) -> { uid: int64, euid: int64, gid: int64, egid: int64 } {
+    f1: (int64, int64) <- int_field(body, 0);
+    (uid: int64, p1: int64) <- f1;
+    f2: (int64, int64) <- int_field(body, p1);
+    (euid: int64, p2: int64) <- f2;
+    f3: (int64, int64) <- int_field(body, p2);
+    (gid: int64, p3: int64) <- f3;
+    f4: (int64, int64) <- int_field(body, p3);
+    (egid: int64, p4: int64) <- f4;
+    case p4 < 0 of {
+        true -> { uid: 0 - 1, euid: 0 - 1, gid: 0 - 1, egid: 0 - 1 };
+        false -> { uid: uid, euid: euid, gid: gid, egid: egid }
+    }
+}
