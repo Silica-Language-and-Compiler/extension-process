@@ -12,8 +12,8 @@
 
 [package]
 name = "process"                   # the repository and release zip name: letters, digits, - _ .
-version = "0.1.0"                  # the lowest version the next release may take (see README)
-description = "Process state for Silica: environment variables, umask, user and group ids, the current folder and the process id, through a C wrapper."
+version = "0.2.0"                  # the lowest version the next release may take (see README)
+description = "Process state for Silica, and starting other programs: environment variables, umask, ids, the current folder; spawn and wait, pipes, files and temporary files to connect programs with, through a C wrapper."
 license = "Apache-2.0"
 repository = "Silica-Language-and-Compiler/extension-process"   # GitHub owner/name
 authors = ["process contributors"]

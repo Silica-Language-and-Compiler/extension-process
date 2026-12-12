@@ -8,13 +8,14 @@
 
 The state of the running program for Silica, as an extension a project adds with
 `silica install process`: environment variables, the umask, user and group ids, the current
-folder (read it or change it) and the process id.
+folder (read it or change it) and the process id; and what a program needs to start other
+programs: spawn and wait, with pipes, files and temporary files to connect them.
 
 - **`process`**: the client side, pure Silica: send a request, decode the reply.
 - **`dangerous_process`**: the FFI worker that answers, through a small C wrapper
   (`src/dangerous_exposure_source/process/silica_process.c`).
 
-It reads and changes no files. [`SPEC.md`](SPEC.md) is the full specification: the worker
+[`SPEC.md`](SPEC.md) is the full specification: the worker
 protocol, every function, the taint rules and the anti-patterns.
 
 ## Use it
