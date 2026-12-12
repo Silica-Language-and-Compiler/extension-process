@@ -20,6 +20,17 @@ fn op_code(op: atom) -> int64 {
         :cwd -> 4;
         :chdir -> 5;
         :pid -> 6;
+        :environ -> 7;
+        :exe -> 8;
+        :spawn -> 9;
+        :wait -> 10;
+        :signal -> 11;
+        :pipe -> 12;
+        :open -> 13;
+        :dup -> 14;
+        :close -> 15;
+        :temp -> 16;
+        :read_until -> 17;
         _: atom -> 0
     }
 }

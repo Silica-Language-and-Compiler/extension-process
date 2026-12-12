@@ -35,8 +35,77 @@ fn verify(r: { id: int64, op: atom, ok: boolean, error_code: int64, error_name: 
         11 -> check("chdir to a file", not r.ok and r.error_name == "ENOTDIR");
         12 -> check("cwd after failures", r.ok and process@text(r.body) == "/usr");
         13 -> check("unknown op", not r.ok and r.op == :unknown and r.error_name == "OTHER");
+        14 -> check("exe", r.ok and r.op == :exe and starts_with(process@text(r.body), "/"));
+        15 -> check("environ", r.ok and r.op == :environ and r.value > 0 and contains(first(process@fields(r.body)), "="));
+        16 -> check("spawn", r.ok and r.op == :spawn and r.value > 0 and waits(r.value, 17, ""));
+        17 -> check("wait", r.ok and r.op == :wait and second(process@fields(r.body)) == "9" and first(process@fields(r.body)) == "exited");
+        18 -> check("spawn in a group", r.ok and r.value > 0 and waits(r.value, 19, ""));
+        19 -> check("wait for it", r.ok and second(process@fields(r.body)) == "0");
+        20 -> check("spawn of nothing", not r.ok and r.error_name == "ENOENT");
+        21 -> check("wait for no child", not r.ok and r.error_name == "ECHILD");
+        22 -> check("pipe", r.ok and r.op == :pipe and r.value >= 10 and writes(second(process@fields(r.body))));
+        23 -> check("spawn to a pipe", r.ok and waits(r.value, 24, " nohang") and waits(r.value, 25, ""));
+        24 -> check("wait nohang", r.ok);
+        25 -> check("wait after nohang", r.ok or r.error_name == "ECHILD");
+        26 -> check("open to write", r.ok and r.op == :open and r.value >= 10 and closes(r.value, 27));
+        27 -> check("close", r.ok and r.op == :close);
+        28 -> check("open of nothing", not r.ok and r.error_name == "ENOENT");
+        29 -> check("dup", r.ok and r.op == :dup and r.value >= 10 and closes(r.value, 30));
+        30 -> check("close the copy", r.ok);
+        31 -> check("temp", r.ok and r.op == :temp and r.value >= 10 and closes(r.value, 32) and reads(second(process@fields(r.body)), 33));
+        32 -> check("close temp", r.ok);
+        33 -> check("read_until at the end", r.ok and r.op == :read_until and r.value == 0);
+        34 -> check("signal", r.ok and r.op == :signal);
+        35 -> check("signal of no name", not r.ok);
+        36 -> check("malformed spawn", not r.ok and r.error_name == "OTHER");
         _: int64 -> check("unexpected reply id", false)
     }
+}
+
+fn first(xs: List[string, mem(normal)]) -> string {
+    case xs of {
+        []: List[string, mem(normal)] -> "";
+        [h: string, _t: List[string, mem(normal)]] -> h
+    }
+}
+
+fn second(xs: List[string, mem(normal)]) -> string {
+    case xs of {
+        []: List[string, mem(normal)] -> "";
+        [_h: string, t: List[string, mem(normal)]] -> first(t)
+    }
+}
+
+fn me() -> actor_ref {
+    sequence proc[concurrency]
+        a: actor_ref <- self()
+    produces
+        pure a
+    end
+}
+
+// Each of these sends the request that follows from a reply; its own reply has the id given.
+fn waits(pid: int64, id: int64, how: string) -> boolean {
+    process@request(:wait, me(), id, concat(process@decimal(pid), how))
+}
+
+fn closes(fd: int64, id: int64) -> boolean {
+    process@request(:close, me(), id, process@decimal(fd))
+}
+
+fn reads(fd: string, id: int64) -> boolean {
+    process@request(:read_until, me(), id, concat(fd, " 10 100"))
+}
+
+// Keeps the write end open: the test only needs the pipe to exist while a program is started
+// with it as its standard output.
+fn writes(fd: string) -> boolean {
+    sequence proc[mem(normal)]
+        argv: List[string, mem(normal)] <- ["/bin/sh", "", concat("1=", fd), "3", "sh", "-c", "echo to the pipe"];
+        r: boolean <- process@request(:spawn, me(), 23, process@pack(argv))
+    produces
+        pure r
+    end
 }
 
 fn finish(code: int64) -> boolean {
@@ -58,7 +127,7 @@ fn client(msg: (:process_reply, string), state: { replies: int64, good: boolean 
                 };
                 good: boolean <- state.good and ok_now;
                 replies: int64 <- state.replies + 1;
-                _: boolean <- case replies == 13 of {
+                _: boolean <- case replies == 36 of {
                     true -> finish(case good of { true -> 2; false -> 1 });
                     false -> true
                 }
@@ -97,6 +166,25 @@ fn main() -> int64 {
         _: boolean <- process@request(:chdir, c, 11, "/bin/sh/x");
         _: boolean <- process@request(:cwd, c, 12, "");
         _: boolean <- process@request(:frobnicate, c, 13, "");
+        _: boolean <- process@request(:exe, c, 14, "");
+        _: boolean <- process@request(:environ, c, 15, "");
+        exit9: List[string, mem(normal)] <- ["/bin/sh", "i", "", "3", "sh", "-c", "exit 9", "A=b"];
+        _: boolean <- process@request(:spawn, c, 16, process@pack(exit9));
+        grouped: List[string, mem(normal)] <- ["/bin/sh", "g", "0=-1", "3", "sh", "-c", "sleep 1"];
+        _: boolean <- process@request(:spawn, c, 18, process@pack(grouped));
+        nothing: List[string, mem(normal)] <- ["/no/such/program", "", "", "1", "x"];
+        _: boolean <- process@request(:spawn, c, 20, process@pack(nothing));
+        _: boolean <- process@request(:wait, c, 21, "1");
+        _: boolean <- process@request(:pipe, c, 22, "");
+        to_write: List[string, mem(normal)] <- ["wct", "600", "/tmp/silica-process-test.tmp"];
+        _: boolean <- process@request(:open, c, 26, process@pack(to_write));
+        to_read: List[string, mem(normal)] <- ["r", "0", "/no/such/file"];
+        _: boolean <- process@request(:open, c, 28, process@pack(to_read));
+        _: boolean <- process@request(:dup, c, 29, "1");
+        _: boolean <- process@request(:temp, c, 31, "/tmp");
+        _: boolean <- process@request(:signal, c, 34, "TTOU default");
+        _: boolean <- process@request(:signal, c, 35, "NOPE ignore");
+        _: boolean <- process@request(:spawn, c, 36, "nonsense");
         code: int64 <- wait_for_exit()
     produces
         pure code

@@ -16,13 +16,17 @@ export decode/1;
 export var/2;
 export text/1;
 export ids/1;
+export pack/1;
+export fields/1;
+export decimal/1;
 
 // ---- requests -------------------------------------------------------------------------------
 
 // Asks the worker, registered as :dangerous_process_worker (SPEC.md §3.1), to run op on arg; the
 // reply goes to reply_to as (:process_reply, raw) and carries id back. op is one of :env :umask
 // :ids :cwd :chdir :pid (an unknown op is answered with an error). true when the request was
-// queued.
+// queued. Since 0.2.0 also :environ :exe :spawn :wait :signal :pipe :open :dup :close :temp
+// :read_until (SPEC.md §3.2, §3.5).
 fn request(op: atom, reply_to: actor_ref, id: int64, arg: string) -> boolean {
     sequence proc[concurrency]
         r: boolean <- cast_dangerous_registered(:dangerous_process_worker, (:process_request, op, reply_to, id, arg) impl ActorMessage {})
@@ -150,6 +154,17 @@ fn op_name(code: int64) -> atom {
         4 -> :cwd;
         5 -> :chdir;
         6 -> :pid;
+        7 -> :environ;
+        8 -> :exe;
+        9 -> :spawn;
+        10 -> :wait;
+        11 -> :signal;
+        12 -> :pipe;
+        13 -> :open;
+        14 -> :dup;
+        15 -> :close;
+        16 -> :temp;
+        17 -> :read_until;
         _: int64 -> :unknown
     }
 }
@@ -234,4 +249,83 @@ fn ids(body: string) -> { uid: int64, euid: int64, gid: int64, egid: int64 } {
         true -> { uid: 0 - 1, euid: 0 - 1, gid: 0 - 1, egid: 0 - 1 };
         false -> { uid: uid, euid: euid, gid: gid, egid: egid }
     }
+}
+
+// ---- fields ---------------------------------------------------------------------------------
+
+fn digit_text(d: int64) -> string {
+    case d of {
+        0 -> "0"; 1 -> "1"; 2 -> "2"; 3 -> "3"; 4 -> "4";
+        5 -> "5"; 6 -> "6"; 7 -> "7"; 8 -> "8";
+        _: int64 -> "9"
+    }
+}
+
+fn decimal_of(n: int64, acc: string) -> string {
+    case n < 10 of {
+        true -> concat(digit_text(n), acc);
+        false -> decimal_of(n / 10, concat(digit_text(n % 10), acc))
+    }
+}
+
+// n in decimal. The lowest int64 has no positive counterpart, so it is written out.
+fn decimal(n: int64) -> string {
+    case n < 0 of {
+        true -> case n == 0 - 9223372036854775807 - 1 of {
+            true -> "-9223372036854775808";
+            false -> concat("-", decimal_of(0 - n, ""))
+        };
+        false -> decimal_of(n, "")
+    }
+}
+
+// The strings as a run of fields, each <decimal length>:<bytes>: the arg of :spawn and :open.
+fn pack(parts: List[string, mem(normal)]) -> string {
+    case parts of {
+        []: List[string, mem(normal)] -> "";
+        [h: string, t: List[string, mem(normal)]] -> concat(concat(concat(decimal(length_bytes(h)), ":"), h), pack(t))
+    }
+}
+
+fn no_strings() -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        xs: List[string, mem(normal)] <- empty[string, mem(normal)]()
+    produces
+        pure xs
+    end
+}
+
+fn push(x: string, xs: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        more: List[string, mem(normal)] <- prepend[string, mem(normal)](x, xs)
+    produces
+        pure more
+    end
+}
+
+fn flip(xs: List[string, mem(normal)], acc: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case xs of {
+        []: List[string, mem(normal)] -> acc;
+        [h: string, t: List[string, mem(normal)]] -> flip(t, push(h, acc))
+    }
+}
+
+fn fields_from(body: string, pos: int64, n: int64, acc: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case pos >= n of {
+        true -> flip(acc, no_strings());
+        false -> {
+            f: (string, int64) <- field(body, pos);
+            (t: string, next: int64) <- f;
+            case next < 0 of {
+                true -> flip(acc, no_strings());
+                false -> fields_from(body, next, n, push(t, acc))
+            }
+        }
+    }
+}
+
+// Every field of a body, in order: the variables of :environ, the two descriptors of :pipe and
+// :temp, the kind and number of :wait, the bytes of :read_until. It stops at a malformed field.
+fn fields(body: string) -> List[string, mem(normal)] {
+    fields_from(body, 0, length_bytes(body), no_strings())
 }
